@@ -3094,3 +3094,47 @@ TEST(PQDSAParameterTest, MLDSAAVX2BackendRequiresPOPCNT) {
   EXPECT_TRUE(mldsa_avx2_capability_for_testing());
 }
 #endif
+
+// EVP_PKEY_CTX_pqdsa_set_params must reject a context that was not created for
+// |EVP_PKEY_PQDSA| and leave its data unchanged.
+TEST(PQDSAParameterTest, SetParamsWrongContextType) {
+  for (int type : {EVP_PKEY_EC, EVP_PKEY_RSA, EVP_PKEY_HKDF, EVP_PKEY_KEM}) {
+    SCOPED_TRACE(type);
+    for (int nid : {NID_MLDSA44, NID_MLDSA65, NID_MLDSA87}) {
+      SCOPED_TRACE(nid);
+      bssl::UniquePtr<EVP_PKEY_CTX> ctx(EVP_PKEY_CTX_new_id(type, nullptr));
+      ASSERT_TRUE(ctx);
+      ASSERT_TRUE(ctx->data);
+      uint8_t before[sizeof(void *)];
+      OPENSSL_memcpy(before, ctx->data, sizeof(before));
+
+      ERR_clear_error();
+      EXPECT_FALSE(EVP_PKEY_CTX_pqdsa_set_params(ctx.get(), nid));
+      GET_ERR_AND_CHECK_REASON(EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+      EXPECT_EQ(Bytes(before),
+                Bytes(static_cast<const uint8_t *>(ctx->data), sizeof(before)));
+    }
+  }
+}
+
+// EVP_PKEY_CTX_kem_set_params must reject a PQDSA context. Key generation on
+// that context must then fail because no PQDSA is set.
+TEST(PQDSAParameterTest, KEMSetParamsOnPQDSAContext) {
+  for (int nid : {NID_MLKEM512, NID_MLKEM768, NID_MLKEM1024}) {
+    SCOPED_TRACE(nid);
+    bssl::UniquePtr<EVP_PKEY_CTX> ctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_PQDSA, nullptr));
+    ASSERT_TRUE(ctx);
+
+    ERR_clear_error();
+    EXPECT_FALSE(EVP_PKEY_CTX_kem_set_params(ctx.get(), nid));
+    GET_ERR_AND_CHECK_REASON(EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+
+    ASSERT_TRUE(EVP_PKEY_keygen_init(ctx.get()));
+    EVP_PKEY *raw = nullptr;
+    EXPECT_FALSE(EVP_PKEY_keygen(ctx.get(), &raw));
+    GET_ERR_AND_CHECK_REASON(EVP_R_NO_PARAMETERS_SET);
+    EXPECT_FALSE(raw);
+    EVP_PKEY_free(raw);
+  }
+}
